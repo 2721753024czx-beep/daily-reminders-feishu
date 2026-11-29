@@ -5,10 +5,12 @@ import plistlib
 import re
 import uuid
 from pathlib import Path
+from urllib.parse import urlencode
 
 TOKEN_PLACEHOLDER = "请填入飞书多维表格授权码"
 RECORD_NOTE = "飞书记录："
 COMPLETED_FIELD = "已完成"
+IMPORT_FIELD = "苹果导入"
 
 
 def action(name, **params):
@@ -255,14 +257,113 @@ def sync_reminders(credential, endpoint, completed):
 def make_sync_shortcut(endpoint):
     credential = output_action("gettext", "飞书授权码", WFTextActionText=TOKEN_PLACEHOLDER)
     actions = [
-        action("comment", WFCommentActionText="同步已关联的必做任务。只同步勾选完成。"),
+        action("comment", WFCommentActionText="先导入飞书新任务，再同步两边的完成状态。"
+               "可在「添加新提醒事项」里选择每日必做清单。"),
         credential,
         *condition(credential, [action("showresult", Text="请先填入飞书多维表格授权码。"), action("exit")],
                    matches=TOKEN_PLACEHOLDER),
+        *import_reminders(credential, endpoint),
         *sync_reminders(credential, endpoint, False),
         *sync_reminders(credential, endpoint, True),
     ]
     return workflow("同步必做状态", actions, credential)
+
+
+def import_reminders(credential, endpoint):
+    query = urlencode({
+        "page_size": 100,
+        "filter": f'CurrentValue.[{IMPORT_FIELD}]="待导入"',
+    })
+    response = request("待导入记录响应", credential, endpoint + "?" + query, "GET")
+    code = value(response, "code", "查询返回码")
+    data = value(response, "data")
+    total = value(data, "total", "待导入数量")
+    records = value(data, "items", "待导入任务")
+    group = str(uuid.uuid4()).upper()
+    repeat_item = {"WFSerializationType": "WFTextTokenAttachment",
+                   "Value": {"Type": "Variable", "VariableName": "Repeat Item"}}
+    fields = output_action("getvalueforkey", "任务字段", WFInput=repeat_item,
+                           WFGetDictionaryValueType="Value", WFDictionaryKey="fields")
+    record_id = output_action("getvalueforkey", "飞书记录 ID", WFInput=repeat_item,
+                              WFGetDictionaryValueType="Value", WFDictionaryKey="record_id")
+    keys = output_action("getvalueforkey", "任务字段名", WFInput=attachment(fields),
+                         WFGetDictionaryValueType="All Keys")
+    title = value(fields, "任务标题")
+    millis = value(fields, "截止时间")
+    linked = output_action(
+        "filter.reminders", "对应的苹果提醒", WFContentItemInputParameter="Library",
+        WFContentItemLimitEnabled=True, WFContentItemLimitNumber=1,
+        WFContentItemFilter={
+            "WFSerializationType": "WFContentPredicateTableTemplate",
+            "Value": {
+                "WFActionParameterFilterPrefix": 1,
+                "WFContentPredicateBoundedDate": False,
+                "WFActionParameterFilterTemplates": [
+                    {"Property": "Notes", "Operator": 4, "Removable": True,
+                     "Values": {"String": token_text(RECORD_NOTE, record_id)}},
+                ],
+            },
+        },
+    )
+    linked_count = output_action("count", "已有提醒数", Input=attachment(linked), WFCountType="Items")
+    seconds = output_action("math", "Unix 秒数", WFInput=attachment(millis),
+                            WFMathOperation="÷", WFMathOperand=1000)
+    epoch = output_action("date", "Unix 起点", WFDateActionMode="Specified Date",
+                          WFDateActionDate="1970-01-01T00:00:00Z")
+    due = output_action(
+        "adjustdate", "苹果提醒时间", WFDate=token_text(source=epoch), WFAdjustOperation="Add",
+        WFDuration={
+            "WFSerializationType": "WFQuantityFieldValue",
+            "Value": {"Unit": "sec", "Magnitude": output_ref(seconds)},
+        },
+        WFAdjustOffsetPicker={
+            "WFSerializationType": "WFTimeOffsetValue",
+            "Value": {"Unit": "Second", "Operation": "Add", "Value": output_ref(seconds)},
+        },
+    )
+    due_text = output_action("format.date", "带时区的提醒时间", WFDate=token_text(source=due),
+                             WFDateFormatStyle="ISO 8601", WFISO8601IncludeTime=True)
+    confirmed_seconds = output_action(
+        "gettimebetweendates", "核对 Unix 秒数", WFTimeUntilFromDate=token_text(source=epoch),
+        WFInput=token_text(source=due_text), WFTimeUntilUnit="Seconds",
+    )
+    difference = output_action("math", "时间差（应为零）", WFInput=attachment(confirmed_seconds),
+                               WFMathOperation="-", WFMathOperand=attachment(seconds))
+    create = action("addnewreminder", WFCalendarItemTitle=token_text(source=title),
+                    WFAlertEnabled="Alert", WFAlertCondition="At Time",
+                    WFAlertCustomTime=token_text(source=due_text),
+                    WFCalendarItemNotes=token_text(RECORD_NOTE, record_id))
+    update = request("写回导入状态", credential, token_text(endpoint + "/", record_id), "PUT",
+                     record_fields(item(IMPORT_FIELD, token_text("已导入"))))
+    update_code = value(update, "code", "写回返回码")
+    import_verified = [
+        linked, linked_count,
+        *condition(linked_count, [create], matches="0"),
+        update, update_code,
+        *condition(update_code, [], [action(
+            "notification", WFNotificationActionBody=token_text("飞书导入状态写回失败，返回码 ", update_code),
+        )], matches="0"),
+    ]
+    ready = [
+        title, millis, seconds, epoch, due, due_text, confirmed_seconds, difference,
+        *condition(difference, import_verified, [
+            action("notification", WFNotificationActionTitle=token_text("仍待导入：", title),
+                   WFNotificationActionBody=token_text("截止时间转换失败，实际解析为：", due_text)),
+        ], matches="0"),
+    ]
+    import_pending = [
+        records,
+        action("repeat.each", GroupingIdentifier=group, WFControlFlowMode=0, WFInput=attachment(records)),
+        record_id, fields, keys,
+        *condition(keys, condition(keys, ready, contains="截止时间"), contains="任务标题"),
+        action("repeat.each", GroupingIdentifier=group, WFControlFlowMode=2),
+    ]
+    return [
+        response, code,
+        *condition(code, [data, total, *condition(total, [], import_pending, matches="0")], [
+            action("notification", WFNotificationActionBody=token_text("飞书新任务查询失败，返回码 ", code)),
+        ], matches="0"),
+    ]
 
 
 def main():
