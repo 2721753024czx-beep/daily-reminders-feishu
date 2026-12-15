@@ -5,7 +5,7 @@ import plistlib
 import re
 import uuid
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 TOKEN_PLACEHOLDER = "请填入飞书多维表格授权码"
 RECORD_NOTE = "飞书记录："
@@ -370,9 +370,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--variant", choices=("create", "sync"), required=True)
-    parser.add_argument("--base-token", required=True, help="飞书多维表格 /base/ 后的标识")
-    parser.add_argument("--table-id", required=True, help="链接中 table= 后的 tbl… 标识")
+    parser.add_argument("--url", help="飞书数据表完整网址")
+    parser.add_argument("--base-token", help="飞书多维表格 /base/ 后的标识")
+    parser.add_argument("--table-id", help="链接中 table= 后的 tbl… 标识")
     args = parser.parse_args()
+    if args.url is not None:
+        if args.base_token or args.table_id:
+            parser.error("网址和手填标识只能选一种")
+        try:
+            url = urlsplit(args.url.strip())
+        except ValueError:
+            parser.error("网址无效，请从浏览器地址栏重新复制")
+        base = re.fullmatch(r"/base/([A-Za-z0-9_-]+)/?", url.path)
+        if url.scheme != "https" or not (url.hostname or "").endswith(".feishu.cn") or not base:
+            parser.error("请打开独立多维表格，复制含 /base/ 的飞书网址。知识库链接和授权码不能用于生成。")
+        tables = parse_qs(url.query).get("table", [])
+        if len(tables) != 1 or not tables[0].startswith("tbl"):
+            parser.error("请点击左侧数据表「任务收件箱」，复制含 table=tbl 的网址，勿选工作流或仪表盘")
+        args.base_token, args.table_id = base[1], tables[0]
+    if not args.base_token or not args.table_id:
+        parser.error("请提供数据表网址，或同时提供 Base 标识与数据表 ID")
     if not re.fullmatch(r"[A-Za-z0-9_-]+", args.base_token) or args.base_token.startswith("pt-"):
         parser.error("--base-token 应填写多维表格标识")
     if not re.fullmatch(r"tbl[A-Za-z0-9]+", args.table_id):
