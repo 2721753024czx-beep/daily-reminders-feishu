@@ -14,12 +14,28 @@
 | 网址含 `/wiki/` 或希望只填授权码 | 用下面的 Agent 提示词，或按[第 3 步](#step3)在电脑上转换 |
 | 还没有表 | 从[建表](#step1)开始。只需手机新增上传可跳过工作流和同步指令 |
 
-**复制给自己的 Agent**，将最后一行替换为自己的完整网址。授权码只在手机上填写。
+## 分享给朋友
 
 ```text
-请按 https://github.com/2721753024czx-beep/daily-reminders-feishu 的 AGENTS.md 帮我配置每日必做。
-用我的飞书登录态只读解析链接并核对四列，不写表，不向我索取授权码。
-优先生成只填授权码的预填版。若无法在 Mac 签名，给我通用安装包和配置链接文件。
+我做了一个让苹果提醒事项和飞书多维表格双向同步的项目。手机上用 Siri 新增提醒，飞书里就能看到。在飞书里勾选完成，下次同步时手机也会跟着勾选。
+
+https://github.com/2721753024czx-beep/daily-reminders-feishu
+
+你可以直接下载页面顶部的快捷指令安装包，也可以把项目链接发给自己的 AI Agent，让它帮你配置。
+```
+
+## 给 Agent 的提示词
+
+复制下面这段话，把最后一行替换为自己的数据表完整网址。
+
+```text
+请帮我配置每日提醒项目
+https://github.com/2721753024czx-beep/daily-reminders-feishu
+
+按照仓库里的 AGENTS.md 执行。用我的飞书登录态只读解析表格链接，检查四个必需字段，不写入表格。
+优先生成只需填写授权码的快捷指令安装包。如果无法在 Mac 上签名，请给我通用安装包和配置链接文件。
+授权码由我自己在手机上填写，请不要向我索取。
+
 我的数据表网址填在这里
 ```
 
@@ -170,6 +186,19 @@
 </details>
 
 参考资料：[飞书多维表格 AI](https://www.feishu.cn/hc/zh-CN/articles/519714421437) · [工作流](https://www.feishu.cn/hc/zh-CN/articles/170735237222) · [创建飞书任务](https://www.feishu.cn/hc/zh-CN/articles/447311016689) · [授权码入口说明](https://www.sellerfeeds.com/docs/knowledge/feishu-personal-base-token) · [飞书插件 SDK](https://github.com/larksuite/base-sdk-go) · [Apple 个人自动化](https://support.apple.com/zh-cn/guide/shortcuts/apd690170742/ios) · [使用 Siri](https://support.apple.com/zh-cn/HT209055)
+
+## 验证结果
+
+以下结果对应 [870626b 版本](https://github.com/2721753024czx-beep/daily-reminders-feishu/commit/870626b20b500095e663f5a4ee7d6cfbec8333f2)。
+
+| 检查项 | 结果 |
+| --- | --- |
+| 知识库链接解析 | ✅ 使用真实飞书多维表格副本，成功定位目标数据表 |
+| 必需字段 | ✅ 任务标题、截止时间、已完成、苹果导入的名称和类型均匹配 |
+| Apple 签名 | ✅ 通用版和预填版均已签名 |
+| 请求地址回归测试 | ✅ 新增请求和连接检查引用同一个记录地址 |
+| GitHub 发布 | ✅ 远端提交与本地一致，通用安装包的 Git 文件哈希一致 |
+| 新版 iPhone 双向同步 | ⏳ 仍需在手机上按[第 6 步](#step6)验证新增、导入、双向勾选和自动化 |
 
 ## 许可
 
