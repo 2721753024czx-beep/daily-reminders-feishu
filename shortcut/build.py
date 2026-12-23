@@ -118,7 +118,7 @@ def create_actions(credential, endpoint):
         item("任务标题", token_text(source=title)),
         item("截止时间", token_text(source=millis), item_type=3),
     )
-    post = request("飞书响应", credential, endpoint, "POST", payload)
+    post = request("飞书响应", credential, join_text(endpoint), "POST", payload)
     result = value(post, "code", "飞书返回码")
     data = value(post, "data")
     record = value(data, "record")
@@ -404,6 +404,17 @@ def universal():
     table = match("数据表编号", TABLE_PATTERN)
     endpoint = output_action("gettext", "飞书记录地址", WFTextActionText=join_text(
         "https://base-api.feishu.cn/open-apis/bitable/v1/apps/", base, "/tables/", table, "/records"))
+    setup = [
+        action("comment", WFCommentActionText="只需设置下方两项。直接运行新增任务，运行「同步必做状态」同步。请勿分享已填授权码的指令。"),
+        link, credential,
+        *condition(link, stop("这是知识库链接。请用项目中的转换工具取得 /base/ 链接，或在云空间创建独立副本后使用其链接和授权码。"), contains="/wiki/"),
+        valid, *condition(valid, stop(URL_PROMPT + "。请从浏览器地址栏复制，勿选工作流或仪表盘。")),
+        *check_credential(credential), base, table, endpoint,
+    ]
+    return shared_workflow(credential, endpoint, setup, [(link, URL_PROMPT)])
+
+
+def shared_workflow(credential, endpoint, setup, questions):
     probe = request("检查副本", credential, join_text(endpoint, "?page_size=1"), "GET")
     code = value(probe, "code", "连接返回码")
     message = value(probe, "msg", "连接错误说明")
@@ -411,18 +422,14 @@ def universal():
         "WFSerializationType": "WFTextTokenString",
         "Value": {"string": "\uFFFC", "attachmentsByRange": {"{0, 1}": {"Type": "ExtensionInput"}}}})
     actions = [
-        action("comment", WFCommentActionText="只需设置下方两项。直接运行新增任务，运行「同步必做状态」同步。请勿分享已填授权码的指令。"),
-        link, credential,
-        *condition(link, stop("这是知识库链接。请用项目中的转换工具取得 /base/ 链接，或在云空间创建独立副本后使用其链接和授权码。"), contains="/wiki/"),
-        valid, *condition(valid, stop(URL_PROMPT + "。请从浏览器地址栏复制，勿选工作流或仪表盘。")),
-        *check_credential(credential), base, table, endpoint, mode,
+        *setup, mode,
         *condition(mode, [*sync_actions(credential, endpoint), action("exit")], matches=SYNC_NAME),
         probe, code,
         *condition(code, [], [message, *stop(join_text("连接失败 ", code, " ", message,
             "。请核对链接和授权码是否来自同一份副本。未创建提醒。"))], matches="0"),
         *create_actions(credential, endpoint),
     ]
-    result = workflow(MAIN_NAME, actions, [(link, URL_PROMPT), (credential, "粘贴同一份副本的多维表格授权码")])
+    result = workflow(MAIN_NAME, actions, [*questions, (credential, "粘贴同一份副本的多维表格授权码")])
     result["WFWorkflowHasShortcutInputVariables"] = True
     result["WFWorkflowInputContentItemClasses"] = ["WFStringContentItem"]
     return result
@@ -441,6 +448,7 @@ def main():
     parser.add_argument("--url", help="飞书数据表完整网址")
     parser.add_argument("--base-token", help="飞书多维表格 /base/ 后的标识")
     parser.add_argument("--table-id", help="链接中 table= 后的 tbl… 标识")
+    parser.add_argument("--preset", action="store_true", help="预设副本地址，保留通用版同步入口")
     args = parser.parse_args()
     if args.url is not None:
         if args.base_token or args.table_id:
@@ -456,7 +464,7 @@ def main():
         if len(tables) != 1 or not tables[0].startswith("tbl"):
             parser.error("请点击左侧数据表「任务收件箱」，复制含 table=tbl 的网址，勿选工作流或仪表盘")
         args.base_token, args.table_id = base[1], tables[0]
-    if args.base_token is None and args.table_id is None:
+    if not args.preset and args.base_token is None and args.table_id is None:
         shortcut = universal() if args.variant == "create" else sync_launcher()
         args.output.write_bytes(plistlib.dumps(shortcut, fmt=plistlib.FMT_BINARY, sort_keys=False))
         return
@@ -472,10 +480,14 @@ def main():
     )
     credential = credential_action()
     create = args.variant == "create"
-    body = create_actions if create else sync_actions
-    shortcut = workflow("新增必做（可同步）" if create else "同步必做状态",
-                        [credential, *check_credential(credential), *body(credential, endpoint)],
-                        [(credential, "输入你自己的飞书多维表格授权码")])
+    if args.preset:
+        setup = [credential, *check_credential(credential)]
+        shortcut = shared_workflow(credential, endpoint, setup, []) if create else sync_launcher()
+    else:
+        body = create_actions if create else sync_actions
+        shortcut = workflow("新增必做（可同步）" if create else "同步必做状态",
+                            [credential, *check_credential(credential), *body(credential, endpoint)],
+                            [(credential, "输入你自己的飞书多维表格授权码")])
     args.output.write_bytes(plistlib.dumps(shortcut, fmt=plistlib.FMT_BINARY, sort_keys=False))
 
 
