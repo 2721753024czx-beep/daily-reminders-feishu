@@ -101,8 +101,7 @@ def record_fields(*fields):
     return dictionary(item("fields", nested, item_type=1))
 
 
-def make_create_shortcut(endpoint):
-    credential = output_action("gettext", "飞书授权码", WFTextActionText=TOKEN_PLACEHOLDER)
+def create_actions(credential, endpoint):
     title = output_action("ask", "任务标题", WFInputType="Text", WFAskActionPrompt="要做什么？")
     due = output_action("ask", "提醒时间", WFInputType="Date and Time", WFAskActionPrompt="什么时候提醒？")
     epoch = output_action("date", "Unix 起点", WFDateActionMode="Specified Date",
@@ -132,15 +131,8 @@ def make_create_shortcut(endpoint):
         action("showresult", Text="苹果提醒已创建，任务已提交到飞书收件箱。"),
     ]
 
-    actions = [
-        action("comment", WFCommentActionText=(
-            "将任务加到苹果提醒事项，并向飞书任务收件箱提交同样的标题和截止时间。"
-            "导入后可在添加新提醒事项中选择每日必做清单。授权码只在自己的设备上填写。"
-        )),
-        credential,
-        *condition(credential,
-                   [action("showresult", Text="请先编辑快捷指令，填入这张飞书表的授权码。"), action("exit")],
-                   matches=TOKEN_PLACEHOLDER),
+    message = value(post, "msg", "飞书错误说明")
+    return [
         title,
         *condition(title, [action("showresult", Text="请输入任务标题。"), action("exit")]),
         due,
@@ -151,13 +143,15 @@ def make_create_shortcut(endpoint):
         post,
         result,
         *condition(result, success,
-                   [action("showresult", Text=token_text("苹果提醒已创建。飞书提交失败，返回码：", result))],
+                   [message, action("showresult", Text=join_text(
+                       "苹果提醒已创建，请勿重复新增。飞书写入失败 ", result, " ", message,
+                       "。请检查副本写入权限、任务标题和截止时间字段。"))],
                    matches="0"),
     ]
-    return workflow("新增必做（可同步）", actions, credential)
 
 
-def workflow(name, actions, credential):
+
+def workflow(name, actions, questions=()):
     return {
         "WFWorkflowName": name,
         "WFWorkflowClientVersion": "4018.0.4",
@@ -169,12 +163,12 @@ def workflow(name, actions, credential):
         "WFWorkflowOutputContentItemClasses": [],
         "WFWorkflowInputContentItemClasses": [],
         "WFWorkflowImportQuestions": [{
-            "ActionIndex": actions.index(credential),
+            "ActionIndex": actions.index(source),
             "Category": "Parameter",
             "ParameterKey": "WFTextActionText",
-            "Text": "输入你自己的飞书多维表格授权码",
-            "DefaultValue": TOKEN_PLACEHOLDER,
-        }],
+            "Text": prompt,
+            "DefaultValue": source["WFWorkflowActionParameters"]["WFTextActionText"],
+        } for source, prompt in questions],
         "WFWorkflowTypes": [],
         "WFQuickActionSurfaces": [],
         "WFWorkflowHasShortcutInputVariables": False,
@@ -211,7 +205,7 @@ def sync_reminders(credential, endpoint, completed):
     ids = output_action("text.match", "飞书记录 ID", text=token_text(source=notes),
                         WFMatchTextPattern=r"(?m)(?<=^飞书记录：)rec[A-Za-z0-9]+(?=$)")
     count = output_action("count", "匹配数", Input=attachment(ids), WFCountType="Items")
-    url = token_text(endpoint + "/", ids)
+    url = join_text(endpoint, "/", ids)
     response = request("飞书记录响应", credential, url, "GET")
     code = value(response, "code", "读取返回码")
     data = value(response, "data")
@@ -254,19 +248,13 @@ def sync_reminders(credential, endpoint, completed):
     ]
 
 
-def make_sync_shortcut(endpoint):
-    credential = output_action("gettext", "飞书授权码", WFTextActionText=TOKEN_PLACEHOLDER)
-    actions = [
-        action("comment", WFCommentActionText="先导入飞书新任务，再同步两边的完成状态。"
-               "可在「添加新提醒事项」里选择每日必做清单。"),
-        credential,
-        *condition(credential, [action("showresult", Text="请先填入飞书多维表格授权码。"), action("exit")],
-                   matches=TOKEN_PLACEHOLDER),
+def sync_actions(credential, endpoint):
+    return [
         *import_reminders(credential, endpoint),
         *sync_reminders(credential, endpoint, False),
         *sync_reminders(credential, endpoint, True),
     ]
-    return workflow("同步必做状态", actions, credential)
+
 
 
 def import_reminders(credential, endpoint):
@@ -274,7 +262,7 @@ def import_reminders(credential, endpoint):
         "page_size": 100,
         "filter": f'CurrentValue.[{IMPORT_FIELD}]="待导入"',
     })
-    response = request("待导入记录响应", credential, endpoint + "?" + query, "GET")
+    response = request("待导入记录响应", credential, join_text(endpoint, "?", query), "GET")
     code = value(response, "code", "查询返回码")
     data = value(response, "data")
     total = value(data, "total", "待导入数量")
@@ -333,7 +321,7 @@ def import_reminders(credential, endpoint):
                     WFAlertEnabled="Alert", WFAlertCondition="At Time",
                     WFAlertCustomTime=token_text(source=due_text),
                     WFCalendarItemNotes=token_text(RECORD_NOTE, record_id))
-    update = request("写回导入状态", credential, token_text(endpoint + "/", record_id), "PUT",
+    update = request("写回导入状态", credential, join_text(endpoint, "/", record_id), "PUT",
                      record_fields(item(IMPORT_FIELD, token_text("已导入"))))
     update_code = value(update, "code", "写回返回码")
     import_verified = [
@@ -366,6 +354,86 @@ def import_reminders(credential, endpoint):
     ]
 
 
+MAIN_NAME = "新增必做"
+SYNC_NAME = "同步必做状态"
+URL_PROMPT = "粘贴任务收件箱的完整网址（含 /base/ 和 table=tbl）"
+BASE_PATTERN = r"(?<=/base/)[A-Za-z0-9_-]+(?=/?\?)"
+TABLE_PATTERN = r"(?<=[?&]table=)tbl[A-Za-z0-9]+(?=&|#|$)"
+LINK_PATTERN = (r"^https://[A-Za-z0-9.-]+\.feishu\.cn/base/(?!pt-)[A-Za-z0-9_-]+/?\?"
+                r"(?:(?!table=)[^&#?\s]*&)*table=tbl[A-Za-z0-9]+"
+                r"(?:&(?!table=)[^&#?\s]*)*(?:#[^?&\s]*)?$")
+
+
+def join_text(*parts):
+    text = ""
+    refs = {}
+    for part in parts:
+        if isinstance(part, str):
+            text += part
+        else:
+            position = len(text.encode("utf-16-le")) // 2
+            refs[f"{{{position}, 1}}"] = output_ref(part)
+            text += "\uFFFC"
+    if not refs:
+        return text
+    return {"WFSerializationType": "WFTextTokenString",
+            "Value": {"string": text, "attachmentsByRange": refs}}
+
+
+def stop(message):
+    return [action("showresult", Text=message), action("exit")]
+
+
+def credential_action():
+    return output_action("gettext", "飞书授权码", WFTextActionText=TOKEN_PLACEHOLDER)
+
+
+def check_credential(credential):
+    invalid = stop("请在指令顶部填入这张表的多维表格授权码，不加 Bearer 前缀。")
+    return [*condition(credential, invalid), *condition(credential, invalid, matches=TOKEN_PLACEHOLDER),
+            *condition(credential, invalid, contains=" ")]
+
+
+def universal():
+    link = output_action("gettext", "任务收件箱链接", WFTextActionText=URL_PROMPT)
+    credential = credential_action()
+    def match(name, pattern):
+        return output_action("text.match", name, text=token_text(source=link), WFMatchTextPattern=pattern)
+    valid = match("数据表链接", LINK_PATTERN)
+    base = match("多维表格标识", BASE_PATTERN)
+    table = match("数据表编号", TABLE_PATTERN)
+    endpoint = output_action("gettext", "飞书记录地址", WFTextActionText=join_text(
+        "https://base-api.feishu.cn/open-apis/bitable/v1/apps/", base, "/tables/", table, "/records"))
+    probe = request("检查副本", credential, join_text(endpoint, "?page_size=1"), "GET")
+    code = value(probe, "code", "连接返回码")
+    message = value(probe, "msg", "连接错误说明")
+    mode = output_action("gettext", "运行模式", WFTextActionText={
+        "WFSerializationType": "WFTextTokenString",
+        "Value": {"string": "\uFFFC", "attachmentsByRange": {"{0, 1}": {"Type": "ExtensionInput"}}}})
+    actions = [
+        action("comment", WFCommentActionText="只需设置下方两项。直接运行新增任务，运行「同步必做状态」同步。请勿分享已填授权码的指令。"),
+        link, credential,
+        *condition(link, stop("这是知识库链接。请用项目中的转换工具取得 /base/ 链接，或在云空间创建独立副本后使用其链接和授权码。"), contains="/wiki/"),
+        valid, *condition(valid, stop(URL_PROMPT + "。请从浏览器地址栏复制，勿选工作流或仪表盘。")),
+        *check_credential(credential), base, table, endpoint, mode,
+        *condition(mode, [*sync_actions(credential, endpoint), action("exit")], matches=SYNC_NAME),
+        probe, code,
+        *condition(code, [], [message, *stop(join_text("连接失败 ", code, " ", message,
+            "。请核对链接和授权码是否来自同一份副本。未创建提醒。"))], matches="0"),
+        *create_actions(credential, endpoint),
+    ]
+    result = workflow(MAIN_NAME, actions, [(link, URL_PROMPT), (credential, "粘贴同一份副本的多维表格授权码")])
+    result["WFWorkflowHasShortcutInputVariables"] = True
+    result["WFWorkflowInputContentItemClasses"] = ["WFStringContentItem"]
+    return result
+
+
+def sync_launcher():
+    mode = output_action("gettext", "运行模式", WFTextActionText=SYNC_NAME)
+    return workflow(SYNC_NAME, [mode, action("runworkflow", WFWorkflowName=MAIN_NAME,
+                                             WFInput=attachment(mode))])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
@@ -388,6 +456,10 @@ def main():
         if len(tables) != 1 or not tables[0].startswith("tbl"):
             parser.error("请点击左侧数据表「任务收件箱」，复制含 table=tbl 的网址，勿选工作流或仪表盘")
         args.base_token, args.table_id = base[1], tables[0]
+    if args.base_token is None and args.table_id is None:
+        shortcut = universal() if args.variant == "create" else sync_launcher()
+        args.output.write_bytes(plistlib.dumps(shortcut, fmt=plistlib.FMT_BINARY, sort_keys=False))
+        return
     if not args.base_token or not args.table_id:
         parser.error("请提供数据表网址，或同时提供 Base 标识与数据表 ID")
     if not re.fullmatch(r"[A-Za-z0-9_-]+", args.base_token) or args.base_token.startswith("pt-"):
@@ -398,8 +470,12 @@ def main():
         "https://base-api.feishu.cn/open-apis/bitable/v1/apps/"
         f"{args.base_token}/tables/{args.table_id}/records"
     )
-    build = make_create_shortcut if args.variant == "create" else make_sync_shortcut
-    shortcut = build(endpoint)
+    credential = credential_action()
+    create = args.variant == "create"
+    body = create_actions if create else sync_actions
+    shortcut = workflow("新增必做（可同步）" if create else "同步必做状态",
+                        [credential, *check_credential(credential), *body(credential, endpoint)],
+                        [(credential, "输入你自己的飞书多维表格授权码")])
     args.output.write_bytes(plistlib.dumps(shortcut, fmt=plistlib.FMT_BINARY, sort_keys=False))
 
 

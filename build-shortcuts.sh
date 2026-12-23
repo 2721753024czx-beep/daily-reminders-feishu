@@ -10,7 +10,15 @@ if [ ! -x /usr/bin/shortcuts ]; then
     exit 1
 fi
 
+destination=dist
+create_name='新增必做（可同步）.shortcut'
 case "$#" in
+    1)
+        if [ "$1" != "--share" ]; then echo '通用版请使用 --share' >&2; exit 2; fi
+        destination=dist/share
+        create_name='新增必做.shortcut'
+        set --
+        ;;
     0)
         printf '请粘贴飞书「任务收件箱」数据表的完整网址（不要输入授权码），然后按回车：'
         IFS= read -r url
@@ -23,7 +31,7 @@ esac
 cd "$(dirname "$0")"
 unsigned_dir="$(mktemp -d)"
 trap 'rm -rf "$unsigned_dir"' EXIT
-mkdir -p dist
+mkdir -p "$destination"
 
 build_shortcut() {
     variant="$1"
@@ -31,9 +39,9 @@ build_shortcut() {
     shift 2
     python3 shortcut/build.py --variant "$variant" "$@" \
         "$unsigned_dir/$filename"
-    /usr/bin/shortcuts sign --mode anyone --input "$unsigned_dir/$filename" --output "dist/$filename"
+    /usr/bin/shortcuts sign --mode anyone --input "$unsigned_dir/$filename" --output "$destination/$filename"
 }
 
-build_shortcut create '新增必做（可同步）.shortcut' "$@"
+build_shortcut create "$create_name" "$@"
 build_shortcut sync '同步必做状态.shortcut' "$@"
-printf '两条快捷指令已生成，请打开这个文件夹并传到 iPhone：%s/dist\n' "$PWD"
+printf '两条快捷指令已生成，请打开这个文件夹并传到 iPhone：%s\n' "$PWD/$destination"
